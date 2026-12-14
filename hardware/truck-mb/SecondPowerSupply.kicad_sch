@@ -1,0 +1,13 @@
+(kicad_sch
+	(version 20250114)
+	(generator "eeschema")
+	(generator_version "9.0")
+	(uuid "6cddce31-d84a-48d9-abde-082cd3eed7bf")
+	(paper "A4")
+	(title_block
+		(title "TruckMotherBoard")
+		(date "2026-01-18")
+		(rev "1.2")
+	)
+	(lib_symbols)
+)
