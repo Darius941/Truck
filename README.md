@@ -2,7 +2,7 @@
 
 A custom-designed **4-node distributed embedded system** combining mixed-signal PCB design (2-layer & 4-layer), real-time `ESP32` / `STM32G474` firmware, `CAN 2.0B` & `ESP-NOW` communications, `I2S` wavetable audio synthesis, and a **3-channel phase-interleaved solar MPPT + Peltier + BMS** refrigerated trailer.
 
-> **3D CAD (Onshape):** `[Add Onshape link here]`
+> **3D CAD (Onshape):** [1:15 RC Truck — Full 3D Assembly](https://cad.onshape.com/documents/4c9b5ca20104cde47580186c/w/17a39ce8d1e981c48ed2bff7/e/29f9de1f569fe9631913cb97?renderMode=0&uiState=6b2fbed98377cd7bca29d1f8)
 
 <table>
   <tr>
