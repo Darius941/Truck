@@ -1250,18 +1250,6 @@
 		)
 		(uuid "13e50d3e-7f5b-411b-89f4-e3b0e8808e52")
 	)
-	(text "Nore: Adjust the footprint of the pcm5102\n"
-		(exclude_from_sim no)
-		(at 167.64 127 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-				(thickness 0.254)
-				(bold yes)
-			)
-		)
-		(uuid "264263f1-f77a-4588-8258-7a8e70d41625")
-	)
 	(text "TPA3110 & Speaker\n"
 		(exclude_from_sim no)
 		(at 248.92 72.39 0)
@@ -1273,7 +1261,7 @@
 		)
 		(uuid "6439b39c-b9ec-4851-81ab-f9405f847f48")
 	)
-	(text "Note: PTM5102 is connected to TPA3110 \nthrough a 3.5mm jack audio cable\n"
+	(text "Note: PTM5102 is connected to TPA3110 \nthrough a 3.5mm jack audio cable\nONLY ONE SIDE IS CONNECTED \nTO GND"
 		(exclude_from_sim no)
 		(at 175.26 86.36 0)
 		(effects

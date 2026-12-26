@@ -2780,16 +2780,6 @@
 			(embedded_fonts no)
 		)
 	)
-	(text "Change cap accordingly for LPF\n"
-		(exclude_from_sim no)
-		(at 52.07 140.97 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-		)
-		(uuid "0f3e1fdb-d5ed-4ae0-8f44-dcf493afc7e8")
-	)
 	(text "Note: Mount a big cap in paralell \nto the motor\nAnd a flyback diode!!!"
 		(exclude_from_sim no)
 		(at 212.09 74.93 0)
@@ -2801,16 +2791,6 @@
 			(justify left)
 		)
 		(uuid "4d2e5c44-1fa2-4f69-91e3-d00f581996c2")
-	)
-	(text "https://www.tme.eu/ro/details/bm08b-ghs-tbt/conectori-semnal-pas-1-25mm/jst/bm08b-ghs-tbt-lf-sn-n/\n\nhttps://www.tme.eu/ro/details/ghr-08v-s/conectori-semnal-pas-1-25mm/jst/"
-		(exclude_from_sim no)
-		(at 92.71 175.26 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-		)
-		(uuid "69146019-2b74-4069-b51d-ad2d8749fb18")
 	)
 	(text "ExhaustControl\n&\nMotorConn\n"
 		(exclude_from_sim no)

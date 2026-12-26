@@ -34,16 +34,44 @@ This directory stores oscilloscope captures (`Rigol DHO804`), IR thermal images 
 
 ### 2. Thermal & Power-Chain Validation
 
-#### `MC7805` / `L7805` (`10 V → 5 V`, Smoke Subsystem)
-Ambient temperature $T_A = 22^\circ\text{C}$, average load $I_{avg} = 125\text{ mA}$ ($P_D = 0.625\text{ W}$):
+#### IR Thermography (`Thermal Master P1`)
+*Stabilized for `3 min` under each load condition; harnesses disconnected immediately before capture for an unobstructed PCB view. Supply voltages: **`15.6 V`** (TCU, `4S` Li-ion) and **`7.5 V`** (TRU, `2S` Li-ion).*
+
+| Board & Condition | `V_BAT` | Hotspot (`Max`) | Center | `Min` | Notes |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **TCU — Idle** | `15.6 V` | **`27.0°C`** | `18.9°C` | `15.7°C` | `1× 5 V MP2315 → 2× AMS1117-3.3` (one per ESP32); lights & smoke OFF |
+| **TCU — All Lights ON** | `15.6 V` | **`38.8°C`** | `29.3°C` | `16.9°C` | LED driver stage (`TPS92630-Q1` / `PT4205` / `TD62783AD`) |
+| **TCU — Smoke Generator Active** | `15.6 V` | **`45.8°C`** | `27.4°C` | `12.8°C` | `L7805` (`U502`); pump & piezo nebulizer pulsed (~`90%` duty, not `100%` continuous) |
+| **TRU — Handheld Remote** | `7.5 V` | **`29.7°C`** | `24.0°C` | `15.6°C` | Single direct `3.3 V` `MP2315` buck (no LDO); hotspot on `ESP32` module |
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="tcu_idle_thermal.jpg" alt="TCU Idle IR Thermal Capture (15.6 V, 3 min)" width="85%" /><br/>
+      <sub><b>TCU — Idle (`15.6 V`, `3 min`, Max `27.0°C`)</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="tcu_all_lights_thermal.jpg" alt="TCU All Lights ON IR Thermal Capture (15.6 V, 3 min)" width="85%" /><br/>
+      <sub><b>TCU — All Lights ON (`15.6 V`, `3 min`, Max `38.8°C`)</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="tcu_smoke_gen_thermal.jpg" alt="TCU Smoke Generator Active IR Thermal Capture (15.6 V, 3 min)" width="100%" /><br/>
+      <sub><b>TCU — Smoke Generator Active (`15.6 V`, `3 min`, Max `45.8°C`)</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="tru_thermal.jpg" alt="TRU Handheld Remote IR Thermal Capture (7.5 V, 3 min)" width="100%" /><br/>
+      <sub><b>TRU — Handheld Remote (`7.5 V`, `3 min`, Max `29.7°C`)</b></sub>
+    </td>
+  </tr>
+</table>
+
+#### `MC7805` / `L7805` (`10 V → 5 V`, Smoke Subsystem — Continuous-Duty Bench Baseline)
+Ambient temperature $T_A = 22^\circ\text{C}$, continuous average load $I_{avg} = 125\text{ mA}$ ($P_D = 0.625\text{ W}$):
 - **Bare TO-220 (natural convection):** `62°C` measured (vs. `62.6°C` calculated, `< 1%` error).
 - **With forced airflow:** `48°C` measured.
 - **With aluminum heatsink + thermal compound:** `38°C` heatsink (`T_J ≈ 41.4°C`, well below `125°C` limit).
-
-#### Truck Mainboard (`TCU`) `AMS1117-3.3` LDOs & Rail Efficiency (Rev 1.0)
-- **Master `ESP32-WROOM-32U` LDO (`U101`, active RF TX):** **`68°C`** measured (acceptable for Rev 1.0).
-- **Secondary `ESP32-WROOM-32` LDO (`U102`):** **`45°C`** measured.
-- **Overall `MP2315 (5 V) → AMS1117 (3.3 V)` chain efficiency:** **`≈ 59%`** (documented Rev 1.0 baseline; Rev 2.0 target is `~90%` via a dedicated `3.3 V` synchronous buck).
 
 ### 3. Traction Motor & `BTS7960` — Current & Back-EMF
 - **Current spikes (`49 mΩ` shunt, `80%` PWM at `1 kHz`):** `0.99 V` peak $\Rightarrow$ **`20.2 A` peak** (`6 A` average) $\rightarrow$ resolved by increasing PWM frequency to `20 kHz`.

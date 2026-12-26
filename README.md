@@ -7,12 +7,12 @@ A custom-designed **4-node distributed embedded system** combining mixed-signal 
 <table>
   <tr>
     <td align="center" width="60%">
-      <img src="docs/images/truck_overview.jpg" alt="1:15 Scale RC Truck — Painted Cab & Chassis" width="100%" /><br/>
-      <sub><b>1:15 Scale RC Truck — Painted Cab & Chassis</b></sub>
+      <img src="docs/images/truck_side_profile.jpg" alt="1:15 Scale RC Truck — Side Profile & Chassis" width="100%" /><br/>
+      <sub><b>1:15 Scale RC Truck — Side Profile & Chassis</b></sub>
     </td>
     <td align="center" width="40%">
-      <img src="docs/images/truck_cab_headlights.jpg" alt="Custom SMD LED Headlights & DRLs" width="100%" /><br/>
-      <sub><b>Custom SMD LED Headlights & DRLs</b></sub>
+      <img src="docs/images/truck_front_lights_remote.jpg" alt="Truck Lighting & Handheld Remote (OLED)" width="100%" /><br/>
+      <sub><b>Truck Lighting & Handheld Remote (OLED)</b></sub>
     </td>
   </tr>
 </table>
@@ -32,10 +32,10 @@ flowchart LR
 
 ## Subsystems
 
-### 1. Handheld Remote Control ([`hardware/remote`](hardware/remote/))
+### 1. Handheld Remote Control ([`hardware/remote`](hardware/remote/) · [Schematic PDF](hardware/remote/TRU_Schematic.pdf) · [iBOM](hardware/remote/TRU_ibom.html))
 - **MCU:** `ESP32-WROOM-32` (on-board PCB antenna, `75 × 50 mm` 2-layer PCB).
-- **Power:** `MP2315` synchronous buck (`8.4 V → 3.3 V`, `L1 = 4.7 µH`, `R_AAM = 68 kΩ`, `C_FF = 100 pF`), `800 mA` PPTC polyfuse (`F1`), `SM6T12CA` TVS protection (`D2`), `220 Ω @ 100 MHz` ferrite bead (`FB1`).
-- **Inputs & UI:** `3×` analog channels (`Throttle&Brake`, `Steering`, `Retarder`, `100 nF` decoupling, `10-bit`, 16-sample averaging), `15+` buttons/switches (`2× 74HC165` shift registers, keyswitch `SW8`, SP3T indicator `SW13`), `SSD1306` `0.96"` `I2C` OLED (`J3`), turn-signal LED indicator logic (`BlynkAnim.kicad_sch`).
+- **Power:** Single `MP2315` synchronous buck directly to `3.3 V` (`2S` Li-ion `7.5–8.4 V → 3.3 V`, `L1 = 4.7 µH`, `R_AAM = 68 kΩ`, `C_FF = 100 pF`, no LDO), `800 mA` PPTC polyfuse (`F1`), `SM6T12CA` TVS protection (`D2`), `220 Ω @ 100 MHz` ferrite bead (`FB1`).
+- **Inputs & UI:** `3×` analog channels (`Throttle&Brake`, `Steering`, `Retarder`, `100 nF` decoupling, `10-bit`, 16-sample averaging), `15+` buttons/switches (`2× 74HC165` shift registers, keyswitch `SW8`, SP3T indicator `SW13`), `SSD1306` `0.96"` `I2C` OLED (`J3`).
 
 <table>
   <tr>
@@ -66,13 +66,13 @@ flowchart LR
   </table>
 </details>
 
-### 2. Truck Mainboard — Dual-Brain ECU ([`hardware/truck-mb`](hardware/truck-mb/))
+### 2. Truck Mainboard — Dual-Brain ECU ([`hardware/truck-mb`](hardware/truck-mb/) · [Schematic PDF](hardware/truck-mb/TCU_Schematic.pdf) · [iBOM](hardware/truck-mb/TCU_ibom.html))
 - **Power Distribution (4S Li-ion, `16.8 V` max):**
-  - Dual `MP2315` synchronous bucks (`5.0 V @ 2.5 A`, `L201 = 5.6 µH`, `F201 = 2 A` & `10.0 V @ 3 A`, `L202 = 10 µH`, `F202 = 3 A`), `SM6T22A` TVS protection (`D101`), and separate `AMS1117-3.3` LDOs (`U101`, `U102`) with `220 Ω @ 100 MHz` $\pi$ ferrite-bead filters (`FB101`, `FB102` / `BLM21PG221SN1D`).
-  - **4-Layer PCB (`JLCPCB JLC04161H-3313`):** solid `GND` inner plane (`In1`), split power planes (`In2`: `5V`, `10V`, `3.3V1`, `3.3V2`), *Kelvin feedback sensing* via `Net-Tie`, stitching capacitor (`C225`), and keep-out zones under inductors/antennas.
+  - `1× MP2315` synchronous buck (`5.0 V @ 2.5 A`, `L201 = 5.6 µH`, `F201 = 2 A`) feeding two separate `AMS1117-3.3` linear regulators (`U101`, `U102` — one per ESP32) with `220 Ω @ 100 MHz` $\pi$ ferrite-bead filters (`FB101`, `FB102` / `BLM21PG221SN1D`), plus a second `MP2315` (`10.0 V @ 3 A`, `L202 = 10 µH`, `F202 = 3 A`) for lighting/auxiliary loads; `SM6T22A` TVS protection (`D101`).
+  - **4-Layer PCB:** solid `GND` inner plane (`In1`), split power planes (`In2`: `5V`, `10V`, `3.3V1`, `3.3V2`), *Kelvin feedback sensing* via `Net-Tie`, stitching capacitor (`C225`), and keep-out zones under inductors/antennas.
 - **Traction & Odometry (`ESP1`, `ESP32-WROOM-32U`):** External U.FL-to-RP-SMA antenna, external `BTS7960` H-bridge (`20 kHz` PWM, software dead-time, local input bulk cap, `L_IS/R_IS` current sense clamped via `SS24` Schottky diode `D501`), Hall RPM odometry via hardware `PCNT` (`0%` CPU overhead), steering servo, `Wi-Fi OTA` boot-mode isolation.
 - **Audio, Lighting, Smoke & CAN (`ESP2`, `ESP32-WROOM-32`):**
-  - Real-time `I2S + DMA` varispeed wavetable engine → `PCM5102` DAC → `TPA3110` Class-D mono (`PBTL`, `16.8 V` supply, `1 A` fuse `F701`).
+  - Real-time `I2S + DMA` varispeed wavetable engine → `PCM5102` DAC → `TPA3110` Class-D mono (`PBTL`, `16.8 V` supply, single-side grounded `3.5 mm` audio link to prevent ground loops).
   - Common-cathode high-side lighting via `2× 74HCT595` + `TD62783AD`, `AO3403` P-MOSFET switches, `2× TPS92630-Q1` constant-current drivers, and `PT4205` buck LED driver (`68 µH`).
   - `108 kHz` ultrasonic piezo smoke generator (`L7805` + `2310` NMOS, source-switched dual `AO3400` driver stage) + diaphragm pump.
   - `CAN 2.0B` (`500 kbps`) link to trailer via `GPIO 21/22` + `SN65HVD230`.
@@ -143,8 +143,8 @@ flowchart LR
 ├── LICENSE                    # GNU GPLv3
 ├── .gitignore
 ├── hardware/
-│   ├── truck-mb/              # 4-layer Truck Mainboard (KiCad + Production)
-│   ├── remote/                # 2-layer Remote Control (KiCad + iBOM)
+│   ├── truck-mb/              # 4-layer Truck Mainboard (KiCad + PDF Schematic + iBOM)
+│   ├── remote/                # 2-layer Remote Control (KiCad + PDF Schematic + iBOM)
 │   └── trailer-mppt/          # STM32G474 + 3x MPPT + Peltier + BMS + Lights/UI (KiCad schematics)
 ├── firmware/
 │   ├── truck-master/          # ESP32 Master (ESP-NOW, BTS7960, PCNT, Servo)
@@ -160,10 +160,4 @@ flowchart LR
 
 ---
 
-## Key Engineering Highlights & Bench Validation
-- **Power Integrity (`MP2315` @ `3.3 V`):** Measured `50 mV` AAM pulse-skipping at no load, `35 mVpp` CCM ripple at `183 mA`, and `70 mVpp` max droop during `330 mA` load transient (minimum `3.23 V`, well above ESP32 `2.6 V` brownout).
-- **Motor Drive EMI & Protection:** Identified `20.2 A` peak brush-motor current spikes at `1 kHz` PWM and `14 Vpp` Back-EMF at `8–10 km/h`; resolved via `20 kHz` PWM, local bulk cap on `BTS7960`, Star Grounding, TVS protection, and `SS24` Schottky current-sense clamping.
-- **Thermal Validation (`MC7805`):** Measured `62°C` bare (matching `62.6°C` theoretical), `48°C` with airflow, and `38°C` with aluminum heatsink (`T_J ≈ 41.4°C`).
-- **Truck Mainboard (`TCU`) Rev 1.0 Thermal & Efficiency Baseline:** Measured `AMS1117-3.3` at `68°C` (Master, RF TX) and `45°C` (Secondary); overall `MP2315 (5 V) → AMS1117 (3.3 V)` chain efficiency is `~59%` (documented baseline; Rev 2.0 upgrade path replaces LDOs with a direct `3.3 V` synchronous buck targeting `~90%`).
-
-See [`docs/design-decisions.md`](docs/design-decisions.md) and [`measurements/`](measurements/) for detailed technical notes and test data.
+See [`docs/design-decisions.md`](docs/design-decisions.md) and [`measurements/`](measurements/) for detailed engineering notes, schematics rationale, and bench test data.
