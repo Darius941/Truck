@@ -4,7 +4,9 @@ This directory stores oscilloscope captures (`Rigol DHO804`), IR thermal images 
 
 ## Summary of Recorded Results
 
-### 1. `MP2315` (`3.3 V` Buck Rail) — Oscilloscope Validation
+### 1. TRU (Remote Control) — `MP2315` `3.3 V` Buck Rail (Bench Validation)
+*Captured on the standalone TRU PCB (unloaded / discrete resistor loads) so AAM pulse-skipping behavior is clearly visible at no load.*
+
 | Test Condition | Input (`V_IN`) | Load | Measured Ripple / Droop | Notes |
 | :--- | :---: | :---: | :---: | :--- |
 | No-load (AAM mode) | `~6–8 V` | `0 mA` | `50 mV` peak every `14 ms` (~1.5%) | Normal pulse-skipping behavior |
@@ -18,21 +20,87 @@ This directory stores oscilloscope captures (`Rigol DHO804`), IR thermal images 
 <table>
   <tr>
     <td align="center" width="33%">
-      <img src="mp2315_3v3_noload_aam.jpg" alt="MP2315 3.3V No-load AAM pulse skipping" width="100%" /><br/>
+      <img src="mp2315_3v3_noload_aam.png" alt="MP2315 3.3V No-load AAM pulse skipping" width="100%" /><br/>
       <sub><b>No-load AAM pulse-skipping (~50 mV / ~14 ms)</b></sub>
     </td>
     <td align="center" width="33%">
-      <img src="mp2315_3v3_18ohm_ripple_bench.jpg" alt="MP2315 3.3V 18 ohm CCM ripple and bench setup" width="100%" /><br/>
-      <sub><b>Steady CCM ripple @ 18 Ω (32.75 mVpp) & bench setup</b></sub>
+      <img src="mp2315_3v3_18ohm_ripple.png" alt="MP2315 3.3V 18 ohm CCM ripple" width="100%" /><br/>
+      <sub><b>Steady CCM ripple @ 18 Ω (32.75 mVpp)</b></sub>
     </td>
     <td align="center" width="33%">
-      <img src="mp2315_3v3_11ohm_risetime.jpg" alt="MP2315 3.3V 11 ohm soft-start rise time" width="100%" /><br/>
+      <img src="mp2315_3v3_11ohm_risetime.png" alt="MP2315 3.3V 11 ohm soft-start rise time" width="100%" /><br/>
       <sub><b>Soft-start rise time @ 11 Ω (1.34 ms)</b></sub>
     </td>
   </tr>
 </table>
 
-### 2. Thermal & Power-Chain Validation
+### 2. TCU (Truck Mainboard) — Live Motor Load & Hard-Brake Power Integrity
+*Captured directly on the running truck (`Rigol DHO804`, AC-coupled `~` on `CH1`).*
+
+#### A. Hard-Brake Transient & Bus Isolation (`2nd Gear`, `25%` Duty → Hard Brake)
+| Measurement Point | Coupling / Scale | Measured Result | Notes |
+| :--- | :---: | :---: | :--- |
+| **Motor connector** | AC, `5 V/div`, `1 ms/div` | **`-11.28 V`** braking spikes | `20.0 kHz` PWM drive (`+12.33 V` / `-4.5 V` around AC mean) transitioning into active brake |
+| **`BTS7960` power-in** | AC, `500 mV/div`, `1 ms/div` | **`~809 mVpp`** (`+392 / -417 mV`) | `20 kHz` drive ripple → `5 kHz` (`200 µs`) braking pulses |
+| **TCU board power-in** | AC, `100 mV/div`, `2 ms/div` | **`~300 mVpp`** (`+174 / -126 mV`) | Smooth recovery, no sharp braking spikes (~`2.7×` attenuation via Star Grounding + local bulk cap at `BTS7960`) |
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="tcu_motor_hard_brake.png" alt="Motor connector 20 kHz PWM to hard brake (-11.28 V spike)" width="100%" /><br/>
+      <sub><b>Motor connector: `20 kHz` → hard brake (`-11.28 V` spikes)</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="bts7960_vin_hard_brake.png" alt="BTS7960 power-in AC-coupled hard brake (~809 mVpp)" width="100%" /><br/>
+      <sub><b>`BTS7960` power-in: `~809 mVpp` (`5 kHz` brake pulses)</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="tcu_vin_hard_brake.png" alt="TCU board power-in AC-coupled hard brake (~300 mVpp)" width="100%" /><br/>
+      <sub><b>TCU power-in: `~300 mVpp` (`~2.7×` attenuated)</b></sub>
+    </td>
+  </tr>
+</table>
+
+#### B. Power-Tree Ripple Attenuation (Normal Motor Load at `25%` Duty)
+| Rail / Probe Point | Coupling / Scale | Measured Ripple / Droop | Notes |
+| :--- | :---: | :---: | :--- |
+| **TCU `V_BAT` input** | AC, `50 mV/div`, `100 µs/div` | **`133.5 mVpp`** (`+54.9 / -78.5 mV`) | `20 kHz` motor PWM ripple coupled onto `4S` bus |
+| **TCU `5 V` `MP2315` output** | AC, `50 mV/div`, `10 µs/div` | **`36.1 mVpp`** (`0.72%`, `+17.6 / -18.5 mV`) | Clean CCM switching under live load |
+| **TCU `10 V` `MP2315` output** | AC, `50 mV/div`, `5 µs/div` | **`62.5 mVpp`** (`0.62%`, `+36.9 / -25.6 mV`) | Clean CCM switching (`520.9 kHz`) |
+| **`ESP #1` (Master) `3.3 V` (`U101`)** | AC, `10 mV/div`, `10 ms/div` | **`43.1 mVpp`** (`-28.7 mV` max droop) | Shows `20 ms` (`50 Hz`) ESP-NOW RX/TX bursts; `< 10 mVpp` baseline between packets |
+| **`ESP #2` (Secondary) `3.3 V` (`U102`)** | AC, `5 mV/div`, `20 ms/div` | **`12.65 mVpp`** (`0.38%`, `+6.46 / -6.19 mV`) | Completely isolated from `ESP #1` RF bursts (dual LDO + $\pi$ ferrite-bead star rails for I2S audio) |
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="tcu_vbat_25pct_load.png" alt="TCU V_BAT input ripple at 25% duty (133.5 mVpp)" width="100%" /><br/>
+      <sub><b>TCU `V_BAT` input (`133.5 mVpp`, `20 kHz` motor PWM)</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="tcu_5v_buck_25pct_load.png" alt="TCU 5 V MP2315 output ripple at 25% duty (36.1 mVpp)" width="100%" /><br/>
+      <sub><b>TCU `5 V` `MP2315` (`36.1 mVpp`, `0.72%`)</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="tcu_10v_buck_25pct_load.png" alt="TCU 10 V MP2315 output ripple at 25% duty (62.5 mVpp)" width="100%" /><br/>
+      <sub><b>TCU `10 V` `MP2315` (`62.5 mVpp`, `520.9 kHz`)</b></sub>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="tcu_esp1_3v3_espnow_load.png" alt="ESP #1 Master 3.3 V rail showing 20 ms ESP-NOW bursts" width="100%" /><br/>
+      <sub><b>`ESP #1` (Master) `3.3 V` — `43.1 mVpp` (`20 ms` ESP-NOW RX/TX bursts)</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="tcu_esp2_3v3_25pct_load.png" alt="ESP #2 Secondary 3.3 V rail clean under load (12.65 mVpp)" width="100%" /><br/>
+      <sub><b>`ESP #2` (Secondary) `3.3 V` — `12.65 mVpp` (isolated from `ESP #1` RF bursts)</b></sub>
+    </td>
+  </tr>
+</table>
+
+### 3. Thermal & Power-Chain Validation
 
 #### IR Thermography (`Thermal Master P1`)
 *Stabilized for `3 min` under each load condition; harnesses disconnected immediately before capture for an unobstructed PCB view. Supply voltages: **`15.6 V`** (TCU, `4S` Li-ion) and **`7.5 V`** (TRU, `2S` Li-ion).*
@@ -73,13 +141,13 @@ Ambient temperature $T_A = 22^\circ\text{C}$, continuous average load $I_{avg} =
 - **With forced airflow:** `48°C` measured.
 - **With aluminum heatsink + thermal compound:** `38°C` heatsink (`T_J ≈ 41.4°C`, well below `125°C` limit).
 
-### 3. Traction Motor & `BTS7960` — Current & Back-EMF
+### 4. Traction Motor & `BTS7960` — Current & Back-EMF
 - **Current spikes (`49 mΩ` shunt, `80%` PWM at `1 kHz`):** `0.99 V` peak $\Rightarrow$ **`20.2 A` peak** (`6 A` average) $\rightarrow$ resolved by increasing PWM frequency to `20 kHz`.
 - **Back-EMF (`8–10 km/h`):** `14 Vpp` measured on oscilloscope $\rightarrow$ mitigated with `1000–2200 µF / 35–50 V` bulk capacitance + TVS clamping on `4S` (`16.8 V`).
 
 ---
 
-## 4. Planned Validation — Solar Trailer & MPPT Research
+## 5. Planned Validation — Solar Trailer & MPPT Research
 
 *Measurements below are planned for the upcoming trailer PCB bring-up and outdoor testing (not yet recorded).*
 
