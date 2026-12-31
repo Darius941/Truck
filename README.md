@@ -12,7 +12,7 @@ A custom-designed **4-node distributed embedded system** combining mixed-signal 
     </td>
     <td align="center" width="40%">
       <img src="docs/images/truck_front_lights_remote.jpg" alt="Truck Lighting & Handheld Remote (OLED)" width="100%" /><br/>
-      <sub><b>Truck Lighting & Handheld Remote (OLED)</b></sub>
+      <sub><b>Truck Lighting & Handheld Remote</b></sub>
     </td>
   </tr>
 </table>
@@ -91,11 +91,11 @@ flowchart LR
   <tr>
     <td align="center" width="50%">
       <img src="docs/images/chassis_drivetrain_bts7960.jpg" alt="Underside Drivetrain & BTS7960 H-Bridge" width="100%" /><br/>
-      <sub><b>Underside Drivetrain & BTS7960 H-Bridge</b></sub>
+      <sub><b>Underside Drivetrain</b></sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/images/planetary_gearbox.jpg" alt="3D-Printed Planetary Gearbox" width="70%" /><br/>
-      <sub><b>3D-Printed Planetary Gearbox</b></sub>
+      <sub><b>Planetary Gearbox From Drill</b></sub>
     </td>
   </tr>
 </table>
@@ -106,7 +106,7 @@ flowchart LR
     <tr>
       <td align="center" width="50%">
         <img src="docs/images/pcbs_bare_and_stencil.jpg" alt="Bare Fabricated PCBs & SMD Solder Stencil" width="100%" /><br/>
-        <sub><b>Bare Fabricated PCBs & SMD Solder Stencil</b></sub>
+        <sub><b>Bare PCBs & Stencil</b></sub>
       </td>
       <td align="center" width="50%">
         <img src="docs/images/tcu_pcb_assembled_bottom.jpg" alt="Assembled TCU PCB (Bottom)" width="100%" /><br/>
@@ -120,7 +120,7 @@ flowchart LR
       </td>
       <td align="center" width="50%">
         <img src="docs/images/headlight_cluster_lit.jpg" alt="Custom Multi-LED Headlight Cluster" width="100%" /><br/>
-        <sub><b>Custom Multi-LED Headlight Cluster</b></sub>
+        <sub><b>LED Headlight DRL</b></sub>
       </td>
     </tr>
   </table>
@@ -160,4 +160,4 @@ flowchart LR
 
 ---
 
-See [`docs/design-decisions.md`](docs/design-decisions.md) and [`measurements/`](measurements/) for detailed engineering notes, schematics rationale, and bench test data.
+See [`docs/design-decisions.md`](docs/design-decisions.md) and [`measurements/`](measurements/) for detailed notes, schematics and bench test data.

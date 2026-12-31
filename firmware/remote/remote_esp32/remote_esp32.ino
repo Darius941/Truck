@@ -6,6 +6,7 @@
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
+#include <TruckProtocol.h>
 #include "secrets.h"
 
 #define DEBUG_ENABLE 1
@@ -35,18 +36,14 @@ static uint8_t TRUCK_MASTER_MAC[6] = TRUCK_MASTER_MAC_ADDR;
 #define SEND_INTERVAL_MS    20
 #define DISPLAY_INTERVAL_MS 80
 #define COMMS_TIMEOUT_MS    800
+#define ADC_AVG_SAMPLES     16
 
-// Throttle joystick calibration
-#define THROTTLE_MIN        0
-#define THROTTLE_CENTER     458
-#define THROTTLE_MAX        1023
-#define THROTTLE_DEADBAND   20
-
-static inline float throttleMagNorm(uint16_t raw) {
-    int32_t dev = (int32_t)raw - THROTTLE_CENTER;
-    if (abs(dev) < THROTTLE_DEADBAND) return 0.0f;
-    if (dev > 0) return constrain((float)dev / (float)(THROTTLE_MAX - THROTTLE_CENTER), 0.0f, 1.0f);
-    else         return constrain((float)(-dev) / (float)(THROTTLE_CENTER - THROTTLE_MIN), 0.0f, 1.0f);
+static uint16_t readAdc10Avg(uint8_t pin) {
+    uint32_t sum = 0;
+    for (uint8_t i = 0; i < ADC_AVG_SAMPLES; i++) {
+        sum += analogRead(pin);
+    }
+    return (uint16_t)((sum / ADC_AVG_SAMPLES) >> 2);
 }
 
 // 74HC165 shift register bit mapping
@@ -67,60 +64,13 @@ static inline float throttleMagNorm(uint16_t raw) {
 #define PHYS_INDICATOR_R      14
 #define PHYS_INDICATOR_L      15
 
-// Radio protocol button bits
-#define BTN_FLASH            0
-#define BTN_LOW_BEAM         1
-#define BTN_HAZARD           2
-#define BTN_HIGH_BEAM        3
-#define BTN_POS_LIGHTS       4
-#define BTN_FOG_LIGHTS       5
-#define BTN_HORN             6
-#define BTN_INDICATOR_L      7
-#define BTN_INDICATOR_R      8
-#define BTN_PROJECTORS       9
-#define BTN_START_STOP       10
-#define BTN_UPSHIFT          11
-#define BTN_DOWNSHIFT        12
-#define BTN_SMOKE_ENABLE     13  // Virtual bit (set from OLED menu)
-
-typedef struct __attribute__((packed)) RemotePacket {
-    uint16_t steering;
-    uint16_t throttle;
-    uint16_t retarder;
-    uint16_t buttons;
-    uint8_t  engineVolume;
-    uint8_t  seq;
-} RemotePacket;
-
-typedef struct __attribute__((packed)) TelemetryPacket {
-    uint16_t rpm;
-    uint16_t speed_cms;
-    uint16_t vBatt_mV;
-    uint8_t  faultFlags;
-    uint8_t  seq;
-    uint8_t  gear;           // 0=R2, 1=R1, 2=N, 3=G1..8=G6
-    uint16_t masterHeapKB;
-    uint16_t secondaryHeapKB;
-    uint16_t motorCurrentMA; // From BTS7960 IS pin
-    uint8_t  statusFlags;    // bit0 = parking brake engaged
-} TelemetryPacket;
-
-#define STATUS_PARKING_BRAKE  0x01
-
-// Must match master and secondary
-#define GEAR_R2      0
-#define GEAR_R1      1
-#define GEAR_NEUTRAL 2
-#define GEAR_FIRST   3
-
-#define FAULT_NONE           0x00
-#define FAULT_COMMS_LOSS     0x08
 static const char* faultNames[] = { "TPS LED DRV1", "TPS LED DRV2", "MOTOR RUNAWAY", "COMMS LOSS" };
 
 enum MenuPage : uint8_t { PAGE_DASHBOARD = 0, PAGE_ENGINE_VOL, PAGE_SMOKE, PAGE_STATUS, PAGE_MEMORY, PAGE_FAULTS, PAGE_COUNT };
 
 static Adafruit_SSD1306 display(OLED_WIDTH, OLED_HEIGHT, &Wire, OLED_RESET);
-static volatile TelemetryPacket latestTelemetry = {};
+static portMUX_TYPE telemetryMux = portMUX_INITIALIZER_UNLOCKED;
+static TelemetryPacket latestTelemetry = {};
 static RemotePacket outPkt = {};
 static uint16_t rawButtons = 0;
 static uint16_t prevButtons = 0;
@@ -131,8 +81,16 @@ static uint8_t  engineVolume = 5;
 static bool     smokeEnabled = false;
 static uint32_t lastSendMs = 0;
 static uint32_t lastDisplayMs = 0;
-static uint32_t lastRxMs = 0;
-static uint8_t  localFaults = 0;
+static volatile uint32_t lastRxMs = 0;
+static volatile uint8_t  localFaults = 0;
+
+static inline void snapshotTelemetry(TelemetryPacket& dst, uint32_t& rxMs, uint8_t& faults) {
+    portENTER_CRITICAL(&telemetryMux);
+    dst    = latestTelemetry;
+    rxMs   = lastRxMs;
+    faults = localFaults;
+    portEXIT_CRITICAL(&telemetryMux);
+}
 
 // 74HC165 parallel-in shift registers (active-low buttons)
 static uint16_t hc165Read() {
@@ -211,11 +169,13 @@ static void drawHeader(const char* title) {
 
 static void drawDashboard() {
     TelemetryPacket t;
-    noInterrupts(); memcpy(&t, (void*)&latestTelemetry, sizeof(t)); interrupts();
+    uint32_t rxMs;
+    uint8_t faults;
+    snapshotTelemetry(t, rxMs, faults);
 
-    float thrN = throttleMagNorm((uint16_t)(analogRead(POT_THROTTLE) >> 2));
+    float thrN = throttleMagNorm(readAdc10Avg(POT_THROTTLE));
     uint16_t vRPM = (uint16_t)(t.rpm * 0.7f + thrN * 3000.0f * 0.3f);
-    bool commOk = (lastRxMs > 0) && ((millis() - lastRxMs) < COMMS_TIMEOUT_MS);
+    bool commOk = (rxMs > 0) && ((millis() - rxMs) < COMMS_TIMEOUT_MS);
 
     display.clearDisplay(); drawHeader("DASHBOARD");
 
@@ -248,9 +208,10 @@ static void drawDashboard() {
     display.setCursor(112, 44); display.print('P');
     display.setTextColor(SSD1306_WHITE);
 
-    if ((t.faultFlags | localFaults) != FAULT_NONE) {
+    if ((t.faultFlags | faults) != FAULT_NONE) {
         display.fillRect(0, 55, 128, 9, SSD1306_WHITE);
-        display.setTextColor(SSD1306_BLACK); display.setCursor(20, 56); display.print("! FAULT - PG 3");
+        display.setTextColor(SSD1306_BLACK); display.setCursor(20, 56);
+        display.print("! FAULT - PG "); display.print((uint8_t)PAGE_FAULTS + 1);
         display.setTextColor(SSD1306_WHITE);
     } else {
         display.setCursor(2, 56); display.print("LINK:"); display.print(commOk ? "OK  " : "LOST");
@@ -270,8 +231,11 @@ static void drawEngineVol() {
 }
 
 static void drawFaults() {
-    TelemetryPacket t; noInterrupts(); memcpy(&t, (void*)&latestTelemetry, sizeof(t)); interrupts();
-    uint8_t allFaults = t.faultFlags | localFaults;
+    TelemetryPacket t;
+    uint32_t rxMs;
+    uint8_t faults;
+    snapshotTelemetry(t, rxMs, faults);
+    uint8_t allFaults = t.faultFlags | faults;
     display.clearDisplay(); drawHeader("FAULT CODES");
 
     if (allFaults == FAULT_NONE) {
@@ -323,7 +287,9 @@ static void drawButtonStatus() {
 #define LOW_HEAP_WARN_KB 20
 static void drawMemory() {
     TelemetryPacket t;
-    noInterrupts(); memcpy(&t, (void*)&latestTelemetry, sizeof(t)); interrupts();
+    uint32_t rxMs;
+    uint8_t faults;
+    snapshotTelemetry(t, rxMs, faults);
 
     uint32_t remoteHeapKB = ESP.getFreeHeap() / 1024;
 
@@ -338,8 +304,8 @@ static void drawMemory() {
     if (anyLow) {
         display.fillRect(0, 54, 128, 10, SSD1306_WHITE);
         display.setTextColor(SSD1306_BLACK);
-        display.setCursor(4, 55);
-        display.print("! RAM scazut undeva <");
+        display.setCursor(16, 55);
+        display.print("! LOW RAM <");
         display.print(LOW_HEAP_WARN_KB);
         display.print("KB");
         display.setTextColor(SSD1306_WHITE);
@@ -356,12 +322,16 @@ static void updateDisplay() {
     else drawFaults();
 }
 
-// ESP-NOW callbacks
-static void IRAM_ATTR onDataSent(const wifi_tx_info_t* tx_info, esp_now_send_status_t status) {}
-static void IRAM_ATTR onDataRecv(const esp_now_recv_info_t* recv_info, const uint8_t* data, int len) {
+// ESP-NOW callbacks (run in Wi-Fi task context, not ISR)
+static void onDataSent(const wifi_tx_info_t* tx_info, esp_now_send_status_t status) {}
+static void onDataRecv(const esp_now_recv_info_t* recv_info, const uint8_t* data, int len) {
+    if (recv_info == nullptr || memcmp(recv_info->src_addr, TRUCK_MASTER_MAC, 6) != 0) return;
     if (len == sizeof(TelemetryPacket)) {
-        memcpy((void*)&latestTelemetry, data, len);
-        lastRxMs = millis(); localFaults &= ~FAULT_COMMS_LOSS;
+        portENTER_CRITICAL(&telemetryMux);
+        memcpy(&latestTelemetry, data, len);
+        lastRxMs = millis();
+        localFaults &= ~FAULT_COMMS_LOSS;
+        portEXIT_CRITICAL(&telemetryMux);
     }
 }
 
@@ -391,7 +361,9 @@ void setup() {
         .idle_core_mask = (1 << portNUM_PROCESSORS) - 1,
         .trigger_panic = true
     };
-    esp_task_wdt_init(&wdt_config);
+    if (esp_task_wdt_init(&wdt_config) == ESP_ERR_INVALID_STATE) {
+        esp_task_wdt_reconfigure(&wdt_config);
+    }
     esp_task_wdt_add(NULL);
 }
 
@@ -405,13 +377,15 @@ void loop() {
     digitalWrite(L_IND_LED, (toggleState & (1u<<BTN_HAZARD) || toggleState & (1u<<BTN_INDICATOR_L)) ? blinkState : LOW);
     digitalWrite(R_IND_LED, (toggleState & (1u<<BTN_HAZARD) || toggleState & (1u<<BTN_INDICATOR_R)) ? blinkState : LOW);
 
+    portENTER_CRITICAL(&telemetryMux);
     if (lastRxMs > 0 && (now - lastRxMs) > COMMS_TIMEOUT_MS) localFaults |= FAULT_COMMS_LOSS;
+    portEXIT_CRITICAL(&telemetryMux);
 
     if (now - lastSendMs >= SEND_INTERVAL_MS) {
         lastSendMs = now;
-        outPkt.steering = (uint16_t)(analogRead(POT_STEERING) >> 2);
-        outPkt.throttle = (uint16_t)(analogRead(POT_THROTTLE) >> 2);
-        outPkt.retarder = (uint16_t)(analogRead(POT_RETARDER) >> 2);
+        outPkt.steering = readAdc10Avg(POT_STEERING);
+        outPkt.throttle = readAdc10Avg(POT_THROTTLE);
+        outPkt.retarder = readAdc10Avg(POT_RETARDER);
         if (smokeEnabled) toggleState |=  (1u << BTN_SMOKE_ENABLE);
         else               toggleState &= ~(1u << BTN_SMOKE_ENABLE);
         outPkt.buttons = toggleState;

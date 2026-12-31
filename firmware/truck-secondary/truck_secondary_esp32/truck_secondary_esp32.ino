@@ -1,7 +1,9 @@
 #include <Arduino.h>
 #include <driver/i2s.h>
 #include <driver/ledc.h>
+#include <esp_task_wdt.h>
 #include <math.h>
+#include <TruckProtocol.h>
 #include "idle_sound_data.h"
 #include "rev_mid_sound_data.h"
 #include "start_sound_data.h"
@@ -66,23 +68,6 @@
 #define TRL_IND_LEFT    (1u << 5)
 #define TRL_IND_RIGHT   (1u << 6)
 
-// Button bits
-#define BTN_FLASH            0
-#define BTN_LOW_BEAM         1
-#define BTN_HAZARD           2
-#define BTN_HIGH_BEAM        3
-#define BTN_POS_LIGHTS       4
-#define BTN_FOG_LIGHTS       5
-#define BTN_HORN             6
-#define BTN_INDICATOR_L      7
-#define BTN_INDICATOR_R      8
-#define BTN_PROJECTORS       9
-#define BTN_START_STOP       10
-#define BTN_UPSHIFT          11
-#define BTN_DOWNSHIFT        12
-#define BTN_SMOKE_ENABLE     13  // Virtual bit (set from OLED menu)
-#define BTN_PARKING_BRAKE    14  // Set by master in SlaveCommand
-
 // Virtual engine pitch tuning (wavetable cycle frequency, not physical RPM)
 // Idle WAV = 550 RPM, rev WAV = 1380 RPM -> native 1.0x speed at VENGINE_REV_HZ
 #define VENGINE_IDLE_HZ      80.0f
@@ -92,43 +77,11 @@
 #define VENGINE_MAX_RPM      3000.0f
 #define ENABLE_REV_LAYER 1
 
-// Throttle calibration
-#define THROTTLE_MIN        0
-#define THROTTLE_CENTER     448
-#define THROTTLE_MAX        1023
-#define THROTTLE_DEADBAND   20
-
-// Normalized deviation magnitude [0..1] regardless of direction
-static inline float throttleMagNorm(uint16_t raw) {
-    int32_t dev = (int32_t)raw - THROTTLE_CENTER;
-    if (abs(dev) < THROTTLE_DEADBAND) return 0.0f;
-    if (dev > 0) return constrain((float)dev / (float)(THROTTLE_MAX - THROTTLE_CENTER), 0.0f, 1.0f);
-    else         return constrain((float)(-dev) / (float)(THROTTLE_CENTER - THROTTLE_MIN), 0.0f, 1.0f);
-}
-
 // U301 bits requiring the +10 V rail (bit 4 = EN10V; bit 5 = audio amp excluded)
 #define U301_MASK_NEEDS_10V \
     ((1u<<0) /*LowBeam*/ | (1u<<1) /*Fog*/ | (1u<<2) /*Projectors*/ | \
      (1u<<3) /*Reverse*/ | (1u<<6) /*DLR*/  | (1u<<7) /*Brake*/)
 
-typedef struct __attribute__((packed)) SlaveCommand {
-    uint8_t  header;
-    uint16_t buttons;
-    uint16_t throttle;
-    uint16_t retarder;
-    uint16_t rpm;
-    uint8_t  engineVolume;
-    uint8_t  faultFlags;
-    uint8_t  gear;
-    uint8_t  checksum;
-} SlaveCommand;
-
-// Must match truck_master_esp32.ino
-#define GEAR_R2       0
-#define GEAR_R1       1
-#define GEAR_NEUTRAL  2
-#define GEAR_FIRST    3
-#define NUM_GEARS     6
 static const float GEAR_PITCH_SCALE[NUM_GEARS] = {1.0f, 0.85f, 0.72f, 0.60f, 0.50f, 0.42f};
 
 #define REVERSE_PITCH_RATIO  0.95f
@@ -156,8 +109,6 @@ static uint8_t indFrame = 0;
 static uint32_t lastIndMs = 0;
 static const uint8_t L_FRAMES[] = { 0x00, 0x10, 0x30, 0x70, 0xF0 };
 static const uint8_t R_FRAMES[] = { 0x00, 0x01, 0x03, 0x07, 0x0F };
-
-static void buildWavetables() {}
 
 static inline int16_t readTableInterp(const int16_t* table, int len, float pos) {
     int i0 = (int)pos;
@@ -216,8 +167,6 @@ static float hornGain     = 0.0f;
 
 enum EngineSeqState : uint8_t { SEQ_NONE = 0, SEQ_STARTING, SEQ_STOPPING };
 static EngineSeqState engineSeq = SEQ_NONE;
-#define SHUTDOWN_DURATION_S  0.8f
-static float engineSeqElapsed = 0.0f;
 
 static void hct595Write(uint8_t u301_lights, uint8_t u302_indicators) {
     digitalWrite(HC595_NOE, HIGH);
@@ -261,12 +210,10 @@ static void audioUpdate(uint16_t rpm, uint16_t throttle, uint8_t volume, uint16_
 
     if (engineStartedEff && !prevEngineStarted) {
         engineSeq = SEQ_STARTING;
-        engineSeqElapsed = 0.0f;
         triggerOneShot(startTable, START_TABLE_LEN, (float)START_NATIVE_SAMPLE_RATE, START_GAIN);
     }
     if (!engineStartedEff && prevEngineStarted) {
         engineSeq = SEQ_STOPPING;
-        engineSeqElapsed = 0.0f;
         masterGain = 0.0f;
         triggerOneShot(stopTable, STOP_TABLE_LEN, (float)STOP_NATIVE_SAMPLE_RATE, START_GAIN);
     }
@@ -470,33 +417,39 @@ static bool parseMasterSerial() {
     bool gotCmd = false; static uint8_t rxBuf[sizeof(SlaveCommand)], rxIdx = 0;
     while (MASTER_SERIAL.available()) {
         uint8_t b = MASTER_SERIAL.read();
-        if (rxIdx == 0 && b != 0xAA) continue;
+        if (rxIdx == 0 && b != SLAVE_CMD_HEADER) continue;
         rxBuf[rxIdx++] = b;
         if (rxIdx == sizeof(SlaveCommand)) {
-            rxIdx = 0; uint8_t cs = 0;
-            for (uint8_t i = 1; i < sizeof(SlaveCommand) - 1; i++) cs ^= rxBuf[i];
-            if (cs == rxBuf[sizeof(SlaveCommand) - 1]) { memcpy(&cmd, rxBuf, sizeof(SlaveCommand)); lastCmdMs = millis(); gotCmd = true; }
+            rxIdx = 0;
+            if (xorChecksum(rxBuf, sizeof(SlaveCommand)) == rxBuf[sizeof(SlaveCommand) - 1]) {
+                memcpy(&cmd, rxBuf, sizeof(SlaveCommand));
+                lastCmdMs = millis();
+                gotCmd = true;
+            }
         }
     }
     return gotCmd;
 }
 
-// 4-byte reply to master: [0xBB][faultFlags][heapKB_lo][heapKB_hi]
+// 5-byte reply to master: [0xBB][faultFlags][heapKB_lo][heapKB_hi][xorChecksum]
 static void sendFaultReply() {
-    uint16_t heapKB = (uint16_t)(ESP.getFreeHeap() / 1024);
-    MASTER_SERIAL.write((uint8_t)0xBB);
-    MASTER_SERIAL.write(slaveFaults);
-    MASTER_SERIAL.write((uint8_t)(heapKB & 0xFF));
-    MASTER_SERIAL.write((uint8_t)(heapKB >> 8));
+    SlaveReply reply;
+    reply.header     = SLAVE_REPLY_HEADER;
+    reply.faultFlags = slaveFaults;
+    reply.heapKB     = (uint16_t)(ESP.getFreeHeap() / 1024);
+    reply.checksum   = xorChecksum((const uint8_t*)&reply, sizeof(reply));
+    MASTER_SERIAL.write((const uint8_t*)&reply, sizeof(reply));
 }
 
 // Core 0: UART bridge, lighting shift registers, smoke generator
 static void core0Task(void* param) {
+    esp_task_wdt_add(NULL);
     for (;;) {
+        esp_task_wdt_reset();
         uint32_t now = millis();
         bool newCmd = parseMasterSerial();
 
-#ifdef DEBUG_ENABLE
+#if DEBUG_ENABLE
         static uint32_t lastDebugMs = 0;
         bool doDebug = (now - lastDebugMs >= 500);
         if (doDebug) {
@@ -524,7 +477,8 @@ static void core0Task(void* param) {
             continue;
         }
 
-        if (digitalRead(TPS_FAULT_PIN) == LOW) slaveFaults |= 0x03; else slaveFaults &= ~0x03;
+        if (digitalRead(TPS_FAULT_PIN) == LOW) slaveFaults |= (FAULT_TPS_DRV1 | FAULT_TPS_DRV2);
+        else slaveFaults &= ~(FAULT_TPS_DRV1 | FAULT_TPS_DRV2);
 
         bool engineStarted = (cmd.buttons & (1u << BTN_START_STOP)) != 0;
 
@@ -605,7 +559,7 @@ static void core0Task(void* param) {
         if (smokeEnabled || (u301 & U301_MASK_NEEDS_10V) != 0 || (u302 != 0) || highBeamActive)
             u301 |= (1u << 4);
 
-#ifdef DEBUG_ENABLE
+#if DEBUG_ENABLE
         if (doDebug) {
             Serial.printf("[SLAVE] u301=0x%02X EN10V=%d <- LowB=%d Fog=%d Proj=%d Rev=%d Audio=%d(vol=%d) DLR=%d Brake=%d\n",
                 u301, (u301 >> 4) & 1,
@@ -664,7 +618,9 @@ static void core0Task(void* param) {
 
 // Core 1: isolated I2S audio synthesis so DMA stalls cannot freeze lighting
 static void core1Task(void* param) {
+    esp_task_wdt_add(NULL);
     for (;;) {
+        esp_task_wdt_reset();
         uint16_t rpm, throttle, retarder, buttons; uint8_t vol, gear; bool commsOk, engineStarted;
 
         xSemaphoreTake(audioDataMutex, portMAX_DELAY);
@@ -687,10 +643,21 @@ void setup() {
     ledcAttach(SMOKE_ELEMENT_PIN, SMOKE_ELEMENT_PWM_FREQ, SMOKE_PWM_RES); ledcWrite(SMOKE_ELEMENT_PIN, 0);
     ledcAttach(SMOKE_BLOWER_PIN, SMOKE_BLOWER_PWM_FREQ, SMOKE_PWM_RES); ledcWrite(SMOKE_BLOWER_PIN, 0);
     TRAILER_SERIAL.begin(TRAILER_BAUD, SERIAL_8N1, TRAILER_RX, TRAILER_TX);
-    i2sInit(); buildWavetables(); MASTER_SERIAL.begin(MASTER_BAUD, SERIAL_8N1, MASTER_RX, MASTER_TX);
+    i2sInit(); MASTER_SERIAL.begin(MASTER_BAUD, SERIAL_8N1, MASTER_RX, MASTER_TX);
 
     audioDataMutex = xSemaphoreCreateMutex();
     if (!audioDataMutex) { Serial.println("[SLAVE] Mutex creation failed - halting"); while (1); }
+
+    // 5 s Task Watchdog
+    #define WDT_TIMEOUT_S 5
+    esp_task_wdt_config_t wdt_config = {
+        .timeout_ms = WDT_TIMEOUT_S * 1000,
+        .idle_core_mask = (1 << portNUM_PROCESSORS) - 1,
+        .trigger_panic = true
+    };
+    if (esp_task_wdt_init(&wdt_config) == ESP_ERR_INVALID_STATE) {
+        esp_task_wdt_reconfigure(&wdt_config);
+    }
 
     xTaskCreatePinnedToCore(core0Task, "lights_fum", 4096, nullptr, 2, nullptr, 0);
     xTaskCreatePinnedToCore(core1Task, "audio",       4096, nullptr, 2, nullptr, 1);

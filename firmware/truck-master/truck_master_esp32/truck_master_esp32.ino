@@ -2,8 +2,10 @@
 #include <esp_now.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
+#include <esp_task_wdt.h>
 #include <driver/pcnt.h>
 #include <Meccanoid.h>
+#include <TruckProtocol.h>
 #include "secrets.h"
 
 #define DEBUG_ENABLE 1
@@ -45,7 +47,6 @@ static uint8_t REMOTE_MAC[6] = REMOTE_MAC_ADDR;
 #define SLAVE_BAUD      115200
 #define SLAVE_SEND_INTERVAL 20
 
-#define THROTTLE_DEADBAND   20
 #define RUNAWAY_RPM_THRESH  50
 #define COMMS_TIMEOUT_MS    700   // 35 missed 20 ms packets before failsafe
 // Effective R_IS = 7 kOhm; D501 clamps V_IS above 3.3 V (I > 4 A).
@@ -53,21 +54,7 @@ static uint8_t REMOTE_MAC[6] = REMOTE_MAC_ADDR;
 #define CURRENT_SENSE_MAX   3800
 #define STARTUP_GRACE_MS    2000
 
-// Button bits used locally (remaining bits pass through to secondary)
-#define BTN_START_STOP   10
-#define BTN_UPSHIFT      11
-#define BTN_DOWNSHIFT    12
-#define BTN_PARKING_BRAKE 14  // Set by master in SlaveCommand (bit 13 = smoke)
-
-// Virtual gearbox: R2(0) -> R1(1) -> N(2) -> G1(3)..G6(8)
-// Forward stick = throttle (direction set by gear); back stick = brake.
-#define GEAR_R2       0    // Reverse high (100%)
-#define GEAR_R1       1    // Reverse low (20%)
-#define GEAR_NEUTRAL  2
-#define GEAR_FIRST    3    // G1
-#define NUM_GEARS     6    // G1..G6
-#define GEAR_LAST     (GEAR_FIRST + NUM_GEARS - 1)   // = 8
-
+// Virtual gearbox limits: forward stick = throttle (direction set by gear); back stick = brake.
 #define RETARDER_MAX_BRAKE_PCT  0.60f
 #define ACCEL_RAMP_STEP  20  // Max duty increment per ~100 Hz motorDrive call
 static const uint16_t GEAR_MAX_PWM[GEAR_LAST + 1] = {
@@ -82,11 +69,6 @@ static const uint16_t GEAR_MAX_PWM[GEAR_LAST + 1] = {
     (uint16_t)(PWM_MAX * 1.00f),  // G6 (8)
 };
 
-// Throttle calibration
-#define THROTTLE_MIN     0
-#define THROTTLE_CENTER  458
-#define THROTTLE_MAX     1023
-
 // Parking brake hold gesture
 #define PARK_HOLD_MS          2000
 #define PARK_BRAKE_THRESHOLD  0.98f
@@ -98,52 +80,9 @@ static const uint16_t GEAR_MAX_PWM[GEAR_LAST + 1] = {
 #define ADC_MAX_COUNTS       4095.0f
 #define BATT_CALIBRATION_FACTOR  0.99f
 
-typedef struct __attribute__((packed)) RemotePacket {
-    uint16_t steering;
-    uint16_t throttle;
-    uint16_t retarder;
-    uint16_t buttons;
-    uint8_t  engineVolume;
-    uint8_t  seq;
-} RemotePacket;
-
-typedef struct __attribute__((packed)) TelemetryPacket {
-    uint16_t rpm;
-    uint16_t speed_cms;
-    uint16_t vBatt_mV;
-    uint8_t  faultFlags;
-    uint8_t  seq;
-    uint8_t  gear;
-    uint16_t masterHeapKB;
-    uint16_t secondaryHeapKB;
-    uint16_t motorCurrentMA; // From IBT-2 IS pin
-    uint8_t  statusFlags;    // bit0 = parking brake engaged
-} TelemetryPacket;
-
-#define STATUS_PARKING_BRAKE  0x01
-
-typedef struct __attribute__((packed)) SlaveCommand {
-    uint8_t  header;
-    uint16_t buttons;
-    uint16_t throttle;
-    uint16_t retarder;
-    uint16_t rpm;
-    uint8_t  engineVolume;
-    uint8_t  faultFlags;
-    uint8_t  gear;
-    uint8_t  checksum;
-} SlaveCommand;
-
 static inline uint8_t steeringToServoAngle(uint16_t rawSteering) {
     uint32_t span = (uint32_t)(SERVO_MAX_ANGLE - SERVO_MIN_ANGLE);
     return (uint8_t)( SERVO_MAX_ANGLE - (rawSteering * span) / 1023UL);
-}
-
-static inline float throttleNorm(uint16_t raw) {
-    int32_t dev = (int32_t)raw - THROTTLE_CENTER;
-    if (abs(dev) < THROTTLE_DEADBAND) return 0.0f;
-    if (dev > 0) return constrain((float)dev / (float)(THROTTLE_MAX - THROTTLE_CENTER), 0.0f, 1.0f);
-    else         return constrain((float)dev / (float)(THROTTLE_CENTER - THROTTLE_MIN), -1.0f, 0.0f);
 }
 
 static inline uint16_t battRawToMv(uint16_t raw) {
@@ -167,13 +106,15 @@ static inline uint16_t mtrRawToMilliAmps(uint16_t raw) {
     return (uint16_t)constrain(i_ma, 0.0f, 65000.0f);
 }
 
-#define FAULT_NONE           0x00
-#define FAULT_MOTOR_RUNAWAY  0x04
-#define FAULT_COMMS_LOSS     0x08
-
-static SemaphoreHandle_t dataMutex;
-static volatile RemotePacket latestRemote = {};
+static portMUX_TYPE dataMux = portMUX_INITIALIZER_UNLOCKED;
+static RemotePacket latestRemote = {};
 static volatile uint32_t lastRemoteMs = 0;
+
+static inline void getLatestRemote(RemotePacket& dst) {
+    portENTER_CRITICAL(&dataMux);
+    dst = latestRemote;
+    portEXIT_CRITICAL(&dataMux);
+}
 static volatile uint16_t measuredRpm = 0;
 static volatile uint16_t measuredSpeedCms = 0;
 static volatile uint8_t masterFaults = 0;
@@ -272,52 +213,59 @@ static void motorStop() {
 }
 
 static void sendSlaveCommand(const RemotePacket& r) {
-    SlaveCommand cmd; cmd.header = 0xAA;
+    SlaveCommand cmd; cmd.header = SLAVE_CMD_HEADER;
     cmd.buttons = parkingBrake ? (r.buttons | (1u << BTN_PARKING_BRAKE))
                                : (r.buttons & ~(1u << BTN_PARKING_BRAKE));
     cmd.throttle = r.throttle; cmd.retarder = r.retarder;
     cmd.rpm = measuredRpm; cmd.engineVolume = r.engineVolume; cmd.faultFlags = masterFaults | slaveFaults;
     cmd.gear = virtualGear;
-    uint8_t* ptr = (uint8_t*)&cmd; uint8_t cs = 0;
-    for (uint8_t i = 1; i < sizeof(SlaveCommand) - 1; i++) cs ^= ptr[i];
-    cmd.checksum = cs;
+    cmd.checksum = xorChecksum((const uint8_t*)&cmd, sizeof(cmd));
     SLAVE_SERIAL.write((uint8_t*)&cmd, sizeof(cmd));
 }
 
-// 4-byte slave reply: [0xBB][faultFlags][heapKB_lo][heapKB_hi]
+// 5-byte slave reply: [0xBB][faultFlags][heapKB_lo][heapKB_hi][xorChecksum]
 static void parseSlaveReply() {
-    while (SLAVE_SERIAL.available() >= 4) {
-        if (SLAVE_SERIAL.peek() == 0xBB) {
-            SLAVE_SERIAL.read();
-            slaveFaults = SLAVE_SERIAL.read();
-            uint8_t lo = SLAVE_SERIAL.read();
-            uint8_t hi = SLAVE_SERIAL.read();
-            secondaryHeapKB = (uint16_t)lo | ((uint16_t)hi << 8);
-        } else {
-            SLAVE_SERIAL.read();
+    static uint8_t rxBuf[sizeof(SlaveReply)];
+    static uint8_t rxIdx = 0;
+    while (SLAVE_SERIAL.available()) {
+        uint8_t b = SLAVE_SERIAL.read();
+        if (rxIdx == 0 && b != SLAVE_REPLY_HEADER) continue;
+        rxBuf[rxIdx++] = b;
+        if (rxIdx == sizeof(SlaveReply)) {
+            rxIdx = 0;
+            if (xorChecksum(rxBuf, sizeof(SlaveReply)) == rxBuf[sizeof(SlaveReply) - 1]) {
+                SlaveReply reply;
+                memcpy(&reply, rxBuf, sizeof(SlaveReply));
+                slaveFaults     = reply.faultFlags;
+                secondaryHeapKB = reply.heapKB;
+            }
         }
     }
 }
 
-// ESP-NOW callbacks
-static void IRAM_ATTR onDataRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
+// ESP-NOW callbacks (run in Wi-Fi task context, not ISR)
+static void onDataRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
+    if (info == nullptr || memcmp(info->src_addr, REMOTE_MAC, 6) != 0) return;
     if (len == sizeof(RemotePacket)) {
-        if (xSemaphoreTakeFromISR(dataMutex, nullptr) == pdTRUE) {
-            memcpy((void*)&latestRemote, data, len); lastRemoteMs = millis(); xSemaphoreGiveFromISR(dataMutex, nullptr);
-        }
+        portENTER_CRITICAL(&dataMux);
+        memcpy(&latestRemote, data, len);
+        lastRemoteMs = millis();
+        portEXIT_CRITICAL(&dataMux);
     }
 }
-static void IRAM_ATTR onDataSent(const wifi_tx_info_t* info, esp_now_send_status_t status) {}
+static void onDataSent(const wifi_tx_info_t* info, esp_now_send_status_t status) {}
 
 // Core 0: RPM, comms, gear/parking logic, telemetry, UART bridge
 static void core0Task(void* param) {
+    esp_task_wdt_add(NULL);
     uint32_t lastSlaveSendMs = 0, lastTelSendMs = 0, lastDebugMs = 0;
     uint16_t prevButtons = 0;
     for (;;) {
+        esp_task_wdt_reset();
         uint32_t now = millis(); updateRpm();
-        RemotePacket r; xSemaphoreTake(dataMutex, portMAX_DELAY); memcpy(&r, (void*)&latestRemote, sizeof(r)); xSemaphoreGive(dataMutex);
+        RemotePacket r; getLatestRemote(r);
 
-#ifdef DEBUG_ENABLE
+#if DEBUG_ENABLE
         if (now - lastDebugMs >= 500) {
             lastDebugMs = now;
             Serial.printf("[MASTER] Thr: %4d | Ret: %4d | Str: %4d | Vol: %3d | Gear: %d | Btn: ", r.throttle, r.retarder, r.steering, r.engineVolume, virtualGear);
@@ -379,17 +327,19 @@ static void core0Task(void* param) {
 
 // Core 1: motor drive and steering servo
 static void core1Task(void* param) {
+    esp_task_wdt_add(NULL);
     for (;;) {
+        esp_task_wdt_reset();
         chain.update();
 
         if (steeringServo.justConnected()) {
-            Serial.println("[MASTER] Servo directie conectat - centrare initiala");
+            Serial.println("[MASTER] Steering servo connected - centering");
             steeringServo.setPosition(SERVO_CENTER);
         }
 
-        if (!remoteCommsOk(millis())) { motorStop(); vTaskDelay(10); continue; }
+        if (!remoteCommsOk(millis())) { motorStop(); vTaskDelay(pdMS_TO_TICKS(10)); continue; }
 
-        RemotePacket r; xSemaphoreTake(dataMutex, portMAX_DELAY); memcpy(&r, (void*)&latestRemote, sizeof(r)); xSemaphoreGive(dataMutex);
+        RemotePacket r; getLatestRemote(r);
 
         // Interlock: motor and steering disabled until Start/Stop is toggled on
         bool engineStarted = (r.buttons & (1u << BTN_START_STOP)) != 0;
@@ -414,31 +364,46 @@ static void core1Task(void* param) {
 }
 
 void setup() {
-    Serial.begin(115200); WiFi.mode(WIFI_STA); WiFi.disconnect();
-    // Disable Wi-Fi power save to avoid ESP-NOW latency/packet drops
-    esp_wifi_set_ps(WIFI_PS_NONE);
+    Serial.begin(115200);
     ledcAttach(MOTOR_RPWM, PWM_FREQ_HZ,    PWM_RESOLUTION); ledcWrite(MOTOR_RPWM, 0);
     ledcAttach(MOTOR_LPWM, PWM_FREQ_HZ,    PWM_RESOLUTION); ledcWrite(MOTOR_LPWM, 0);
     ledcAttach(MOTOR_EN,   PWM_EN_FREQ_HZ, PWM_RESOLUTION); ledcWrite(MOTOR_EN,   0);
-    pcntInit(); SLAVE_SERIAL.begin(SLAVE_BAUD, SERIAL_8N1, SLAVE_RX, SLAVE_TX);
-    dataMutex = xSemaphoreCreateMutex();
 
-    // Capture IS pin quiescent offset with motor stopped
+    // Capture IS pin quiescent offset with motor stopped before enabling Wi-Fi
     { uint32_t s = 0; for (int i = 0; i < 16; i++) { s += analogRead(MTR_SENSE); delay(5); } mtrBaseline = (uint16_t)(s / 16); }
     Serial.printf("[MASTER] MTR_SENSE baseline: %u counts\n", mtrBaseline);
+
+    WiFi.mode(WIFI_STA); WiFi.disconnect();
+    // Disable Wi-Fi power save to avoid ESP-NOW latency/packet drops
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    pcntInit(); SLAVE_SERIAL.begin(SLAVE_BAUD, SERIAL_8N1, SLAVE_RX, SLAVE_TX);
 
     // Safe neutral init before the first ESP-NOW packet (0 would mean full brake)
     {
         RemotePacket safeInit = {};
         safeInit.throttle = THROTTLE_CENTER;
         safeInit.steering = 512;
-        memcpy((void*)&latestRemote, &safeInit, sizeof(safeInit));
+        portENTER_CRITICAL(&dataMux);
+        latestRemote = safeInit;
+        portEXIT_CRITICAL(&dataMux);
     }
 
     if (esp_now_init() == ESP_OK) {
         esp_now_register_recv_cb(onDataRecv); esp_now_register_send_cb(onDataSent);
         esp_now_peer_info_t peer = {}; memcpy(peer.peer_addr, REMOTE_MAC, 6); esp_now_add_peer(&peer);
     }
+
+    // 5 s Task Watchdog
+    #define WDT_TIMEOUT_S 5
+    esp_task_wdt_config_t wdt_config = {
+        .timeout_ms = WDT_TIMEOUT_S * 1000,
+        .idle_core_mask = (1 << portNUM_PROCESSORS) - 1,
+        .trigger_panic = true
+    };
+    if (esp_task_wdt_init(&wdt_config) == ESP_ERR_INVALID_STATE) {
+        esp_task_wdt_reconfigure(&wdt_config);
+    }
+
     xTaskCreatePinnedToCore(core0Task, "c0", 4096, nullptr, 2, nullptr, 0);
     xTaskCreatePinnedToCore(core1Task, "c1", 4096, nullptr, 2, nullptr, 1);
 }
